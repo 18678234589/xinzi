@@ -154,6 +154,16 @@ function br_dispatch($action,$input,$actor)
         br_save_settings($pdo,$account,$actor,$input['daily_limit'] ?? '',array_values($approved),$ns,$input['revision'] ?? 0);
         ps_audit('domain_registration',0,'settings',$actor,['daily_limit'=>(int)$input['daily_limit'],'template_ids'=>array_keys($approved),'ns'=>$ns]);return ['message'=>'注册配置已保存，新报价将使用新配置'];
     }
+    if($action==='registration_price') {
+        // 只查可注册性和价格：不需要实名主体，不保存报价、不占额度（新客户还没有实名模板时先报价）
+        $domain=bd_domain($input['domain'] ?? '');
+        if(bc_find($domain))throw new RuntimeException('该域名已在目录中，请先查看已有域名，不要重复注册');
+        $price=br_price($domain);$term=(int)($input['term'] ?? 1);
+        if(!in_array($term,br_terms(),true))throw new InvalidArgumentException('注册年限仅支持 '.implode('、',br_terms()).' 年');
+        if($price['premium'] && $term!==1)throw new RuntimeException('高价域名仅支持注册 1 年，请选择 1 年');
+        $price['unit_price_cents']=$price['price_cents'];$price['price_cents']=br_term_total_cents($price,$term);
+        return ['domain'=>$domain,'term'=>$term]+$price;
+    }
     if($action==='registration_quote') {
         $domain=bd_domain($input['domain'] ?? '');$template=null;
         foreach($s['templates'] as $t)if($t['id']===($input['template_id'] ?? ''))$template=$t;

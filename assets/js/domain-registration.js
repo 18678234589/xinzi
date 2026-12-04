@@ -81,6 +81,11 @@
   el('registrationToggle').onclick = function () { var open = el('registrationWorkspace').hidden; el('registrationWorkspace').hidden = !open; this.setAttribute('aria-expanded', String(open)); if (open) history().catch(function (e) { notice(e.message, true); }); };
   el('registrationSearch').onsubmit = function (e) {
     e.preventDefault(); cancelQuote(); busy(el('registrationCheck'), async function () {
+      if (!el('registrationTemplate').value) { // 还没有实名主体：只查价格，不生成报价
+        var p = await api('price', { domain: el('registrationDomain').value.trim(), term: el('registrationTerm').value }), pt = p.term || 1, pr = p.renew_price_cents != null ? p.renew_price_cents : p.unit_price_cents;
+        el('registrationConfirm').hidden = true;
+        notice(p.domain + ' 可以注册：' + (pt > 1 ? '合计 ¥' + (p.price_cents / 100).toFixed(2) + '（首年 ¥' + (p.unit_price_cents / 100).toFixed(2) + ' + 续费 ¥' + (pr / 100).toFixed(2) + ' × ' + (pt - 1) + ' 年）' : '一年注册价 ¥' + (p.price_cents / 100).toFixed(2)) + (p.premium ? '（高价域名）' : '') + '。这只是查价，未生成报价；要注册请先选择客户实名主体，新客户用「智能识别 · 一键预检」创建实名，审核通过后再来。', false); return;
+      }
       quote = await api('quote', { domain: el('registrationDomain').value.trim(), template_id: el('registrationTemplate').value, term: el('registrationTerm').value, order_no: el('registrationOrderNo').value.trim() }); var q = quote.quote;
       var t = q.term || 1, renew = q.renew_price_cents != null ? q.renew_price_cents : q.unit_price_cents;
       var priceLabel = t > 1 ? '合计（首年 ¥' + (q.unit_price_cents / 100).toFixed(2) + ' + 续费 ¥' + (renew / 100).toFixed(2) + ' × ' + (t - 1) + '年）' : '一年注册价';

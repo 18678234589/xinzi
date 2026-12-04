@@ -56,7 +56,7 @@
         <button class="domain-btn ghost" id="registrationNewSubject" type="button">改在商务中国官方页面手工创建 ↗</button>
       </div>
       <label>关联订单号（可选，注册成功后自动出现在该订单的「我的订单域名」）<input id="registrationOrderNo" maxlength="100" placeholder="订单编号" autocomplete="off"></label>
-      <label>域名实名主体<select id="registrationTemplate" required><option value="">请先查找实名主体</option></select></label>
+      <label>域名实名主体<select id="registrationTemplate"><option value="">请先查找实名主体</option></select></label>
       <div class="domain-form-wide"><button class="domain-btn" type="submit" id="registrationCheck" disabled>查询可注册性与实时价格</button><p class="domain-help">先查询，不扣费。可选 1、2、3、5、10 年，多年总价按「首年价 + 续费价 × (年数 - 1)」计算、以商务中国实际扣款为准；高价域名仅支持 1 年且由管理员操作；续费另行确认。证件资料不在这里收集。</p></div>
     </form>
     <form id="registrationConfirm" hidden>

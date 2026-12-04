@@ -109,6 +109,11 @@ $before=$calls;$r=br_dispatch('registration_submit',['token'=>$q5['token'],'conf
 bt($calls===$before+1&&$purchaseArgs['term']===5&&$purchaseArgs['price']==='402.00','multi-year purchase uses quoted term and total, not posted values');
 $mockPrice='60.00';$q2=br_dispatch('registration_quote',['domain'=>'twoyears.example.com','template_id'=>'f2','term'=>'2'],$a);$mockPrice='61.00';
 bt(reject(function()use($q2,$a){br_dispatch('registration_submit',['token'=>$q2['token'],'confirm'=>'twoyears.example.com','ack'=>'1'],$a);}),'unit price change blocks multi-year purchase');$mockPrice='58.00';
+// 没有实名主体时只查价：不需要 template_id，不保存报价、不占额度
+$mockPrice='58.00';$callsBefore=$calls;$pp=br_dispatch('registration_price',['domain'=>'nopl.example.com','term'=>'3'],$a);
+bt($pp['price_cents']===5800+8600*2&&$pp['term']===3&&!isset($pp['token']),'price-only works without a template: 58 + 86 * 2');
+bt((int)$p->query("SELECT COUNT(*) FROM bizcn_registration_requests WHERE domainname='nopl.example.com'")->fetchColumn()===0,'price-only saves no quote');
+
 // 商务中国 .com 注册优惠价 ¥53（全商中伙伴每天限量，用完恢复 ¥58）：报价跟随接口价，续费固定 ¥86
 $mockPrice='53.00';$q53=br_dispatch('registration_quote',['domain'=>'promo53.example.com','template_id'=>'f2','term'=>'1'],$a);
 bt($q53['quote']['price_cents']===5300&&$q53['quote']['renew_price_cents']===8600,'.com quote follows the provider promo price 53');
