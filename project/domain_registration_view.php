@@ -13,7 +13,7 @@
           <div id="tcDrop" class="registration-drop" tabindex="0" role="button" aria-label="拖拽图片到这里，或点击选择；也可以直接粘贴截图"><i class="fas fa-cloud-upload-alt" aria-hidden="true"></i><strong>把图片拖到这里</strong><span>或点击选择，可一次选多张，也可以分多次添加；还能直接 Ctrl+V 粘贴截图</span><input id="tcFiles" type="file" accept="image/jpeg,image/png,image/*" multiple hidden></div>
           <div id="tcThumbs" class="registration-thumbs"></div>
         </div>
-        <div class="domain-form-wide"><span id="tcFileInfo" class="domain-help"></span><button class="domain-btn" id="tcRecognize" type="submit">智能识别并预检</button></div>
+        <div class="domain-form-wide"><span id="tcFileInfo" class="domain-help"></span><button class="domain-btn" id="tcRecognize" type="submit">智能识别并预检</button><button class="domain-btn ghost" id="tcManual" type="button">不识别，直接手工填写实名信息</button></div>
       </form>
       <div id="tcNotice" class="domain-notice" role="status" aria-live="polite" hidden></div>
       <div id="tcPrecheck" class="registration-precheck" hidden>

@@ -52,6 +52,8 @@
     (warnings || []).forEach(function (w) { if (warnMap[w]) el(warnMap[w]).classList.add('tc-warn'); });
     el('tcForm').hidden = false; el('tcResult').hidden = true;
   }
+  // 不用识别：直接打开空白实名表单手工填写（证件图片仍用上面的区域上传）
+  el('tcManual').onclick = function () { apply({ kind: 'company' }, []); note('tcNotice', '请逐项填写实名信息（须与证件一致），并在上方上传证件图片，然后点最下面「核对无误，提交实名审核」。', false); el('tcForm').scrollIntoView({ behavior: 'smooth', block: 'start' }); };
   function collect() {
     var f = { kind: el('tcKind').value, cert_type: el('tcCertType').value, province: el('tcProvince').value, city: el('tcCity').value };
     Object.keys(map).forEach(function (k) { f[k] = el(map[k]).value.trim(); }); return f;
