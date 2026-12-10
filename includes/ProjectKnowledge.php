@@ -35,6 +35,10 @@ function pk_departments(array $actor)
             $out = array_merge($out, $q->fetchAll(PDO::FETCH_COLUMN));
         } catch (PDOException $e) { /* 旧站尚未迁移主管表时不擅自授权。 */ }
     }
+    if (in_array('*', $out, true)) { // 福利管理员名单里的“*”只在当值轮值董事长任期内生效
+        require_once __DIR__ . '/ProjectGovernance.php';
+        $out = pg_scope_while_chair($id, $out);
+    }
     if (pk_ready()) {
         $q = db()->prepare('SELECT 1 FROM project_kb_editors WHERE employee_id=?');
         $q->execute([$id]);

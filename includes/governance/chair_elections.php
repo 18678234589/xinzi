@@ -201,3 +201,15 @@ function pg_chair_pool($quarterStart)
     return ['opening' => $opening ? (float)$opening['opening_amount'] : null, 'source_note' => $opening['source_note'] ?? '', 'reviewed' => $reviewed, 'approved_reward' => (float)$reviewedParts
     ['positive'], 'reviewed_penalties' => (float)$reviewedParts['negative'], 'penalties' => $penalties, 'balance' => $balance];
 }
+
+/**
+ * 部门管理范围里的“*”（全部部门）只在本人是当值轮值董事长期间生效，任期一满自动失效（不用人工取消）；
+ * 其余部门条目不受影响。福利管理员名单里存一条 department='*' 即表示“任职期间管理全部部门”。
+ */
+function pg_scope_while_chair($employeeId, array $departments)
+{
+    if (!in_array('*', $departments, true)) return $departments;
+    $rot = pg_active_rotation();
+    $active = $rot && (int)$rot['chair_employee_id'] === (int)$employeeId;
+    return $active ? $departments : array_values(array_filter($departments, function ($d) { return $d !== '*'; }));
+}

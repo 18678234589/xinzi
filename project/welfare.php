@@ -14,13 +14,14 @@ if ($me) {
     $department = (string)$q->fetchColumn();
     $q = db()->prepare('SELECT department FROM project_welfare_managers WHERE employee_id=?');
     $q->execute([$me]);
-    $managed = $q->fetchAll(PDO::FETCH_COLUMN);
+    $managed = pg_scope_while_chair($me, $q->fetchAll(PDO::FETCH_COLUMN));
 }
 $staff = db()->query('SELECT id,name,department FROM employees ORDER BY department,name,id')->fetchAll();
 $byId = [];
 foreach ($staff as $person) $byId[(int)$person['id']] = $person;
 $departments = array_values(array_unique(array_filter(array_column($staff,'department'))));
 sort($departments);
+if (in_array('*',$managed,true)) $managed = $departments; // 任职期间管理全部部门
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     ps_check_csrf();
     $stored = [];
