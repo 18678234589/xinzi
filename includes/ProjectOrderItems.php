@@ -171,6 +171,16 @@ function poi_save($orderId, $items, $fileId, $actor, $metadataOnly = false)
                 ->execute([$item['sale_amount'],$item['reported_cost'],$item['technical_cost'],$item['category'],$item['template_id'],$old['id']]);
             continue;
         }
+        // 技术确认资源更换主套餐（poi_select_program）后，原客服明细行已改挂到新套餐模板并生成成本；同订单再次保存技术的新名称程序明细时直接复用该行，避免重复生成第二笔套餐成本
+        if ($item['category'] === 'program' && !empty($item['template_id'])) {
+            $sameProg = db()->prepare("SELECT id,item_name FROM project_order_items WHERE order_id=? AND category='program' AND template_id=? AND cost_id IS NOT NULL ORDER BY id LIMIT 1 FOR UPDATE");
+            $sameProg->execute([$orderId, $item['template_id']]);
+            if (($existingProg = $sameProg->fetch()) && poi_name($existingProg['item_name']) !== poi_name($item['item_name'])) {
+                db()->prepare('UPDATE project_order_items SET item_name=?,sale_amount=COALESCE(sale_amount,?),reported_cost=COALESCE(reported_cost,?),technical_cost=COALESCE(technical_cost,?) WHERE id=?')
+                    ->execute([$item['item_name'],$item['sale_amount'],$item['reported_cost'],$item['technical_cost'],$existingProg['id']]);
+                continue;
+            }
+        }
         db()->prepare('INSERT INTO project_order_items (order_id,item_key,item_name,category,sale_amount,reported_cost,technical_cost,template_id,source_file_id,source_line,resource_hint) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
             ->execute([$orderId,$item['item_key'],$item['item_name'],$item['category'],$item['sale_amount'],$item['reported_cost'],$item['technical_cost'],$item['template_id'],$fileId ?: null,$item['source_line'],$item['resource_hint']]);
         ps_audit('order', $orderId, 'item_import', $actor, ['item_name'=>$item['item_name'],'sale_amount'=>$item['sale_amount'],'file_id'=>$fileId,'line'=>$item['source_line'],'metadata_only'=>$metadataOnly]);
@@ -240,8 +250,10 @@ function poi_select_program($orderId, $templateId, $actor)
         if ($item['category'] !== 'program') continue;
         if ((int)$item['template_id']===(int)$templateId) return;
         if ($item['cost_id']) {
-            $q=db()->prepare('SELECT review_status,is_custom,reason FROM project_costs WHERE id=? FOR UPDATE'); $q->execute([$item['cost_id']]); $cost=$q->fetch();
-            if (!$cost || $cost['review_status']!=='pending' || $cost['is_custom'] || strpos($cost['reason'],'商品明细：')!==0) throw new RuntimeException('原套餐成本已确认，更换套餐请由财务先更正成本');
+            $q=db()->prepare('SELECT review_status,is_custom,reason,reviewed_by_admin FROM project_costs WHERE id=? FOR UPDATE'); $q->execute([$item['cost_id']]); $cost=$q->fetch();
+            $canReplace = $cost && !$cost['is_custom'] && strpos((string)$cost['reason'], '商品明细：') === 0
+                && ($cost['review_status'] === 'pending' || ($cost['review_status'] === 'approved' && empty($cost['reviewed_by_admin'])));
+            if (!$canReplace) throw new RuntimeException('原套餐成本已确认，更换套餐请由财务先更正成本');
             db()->prepare("UPDATE project_costs SET review_status='rejected',review_note='资源确认更换套餐，原预估成本作废' WHERE id=?")->execute([$item['cost_id']]);
             ps_audit('cost',$item['cost_id'],'item_template_replaced',$actor,['order_id'=>$orderId,'new_template_id'=>$templateId]);
         }

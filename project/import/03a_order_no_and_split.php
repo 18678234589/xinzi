@@ -63,15 +63,35 @@
                         $siteBaseOrder = $siteTypeQuery->fetch();
                         $siteBaseType = $siteBaseOrder['project_type'] ?? null;
                     }
-                    // 同付款号的附加项行（SSL / 安全证书 / 补差价等）并回原单，不算另一个网站，也不需要网站项目标识
-                    $isSiteAddon = $record['order_no'] !== '' && psp_is_website($record['project_type']) && psp_is_addon_program($lookup($row, 'program_name')) && trim((string)($fixSiteKeys[$record['line']] ?? '')) === '' && $lookup($row, 'site_project_key') === '' && $lookup($row, 'detail:website_url') === '';
+                    // 同付款号的附加项行（SSL / 安全证书 / 补差价等）并回原单，不算另一个网站，也不需要网站项目标识；
+                    // 若附加项行也填了和主网站行相同的“网站域名”（技术按习惯把 SSL 证书标上对应域名），同样并回该网站订单，不误判为重复网站
+                    $rawSiteHint = trim((string)($fixSiteKeys[$record['line']] ?? ''));
+                    if ($rawSiteHint === '') {
+                        $candSiteHint = $lookup($row, 'site_project_key') ?: $lookup($row, 'detail:website_url');
+                        $rawSiteHint = ($candSiteHint !== '' && !psp_is_placeholder_key($candSiteHint)) ? $candSiteHint : '';
+                    }
+                    $addonTargetOrderNo = null;
+                    $isSiteAddon = false;
+                    if ($record['order_no'] !== '' && psp_is_website($record['project_type']) && psp_is_addon_program($lookup($row, 'program_name'))) {
+                        if ($rawSiteHint === '') {
+                            $isSiteAddon = true;
+                        } elseif (trim((string)$lookup($row, 'program_name')) !== '' && trim((string)($fixSiteKeys[$record['line']] ?? '')) === '') {
+                            $addonNormKey = psp_key($rawSiteHint);
+                            if (isset($siteSeenOrderNos[$record['order_no']][$addonNormKey])) {
+                                $isSiteAddon = true;
+                                $addonTargetOrderNo = $siteSeenOrderNos[$record['order_no']][$addonNormKey];
+                            } elseif (($addonReg = psp_lookup($record['order_no'], $addonNormKey))) {
+                                $isSiteAddon = true;
+                                $addonTargetOrderNo = $addonReg['order_no'];
+                            }
+                        }
+                    }
                     if ($isSiteAddon) $record['warning'] .= ($record['warning'] ? '；' : '') . '附加项“' . ($lookup($row, 'program_name') ?: '未写程序名称') . '”并入同号订单（不另算网站）';
                     if (!$isSiteAddon && $record['order_no'] !== '' && psp_is_website($record['project_type']) && (!$siteBaseType || psp_is_website($siteBaseType))) {
                         $siteBase = $record['order_no'];
                         $record['site_external_no'] = $siteBase;
                         $siteSeq[$siteBase] = ($siteSeq[$siteBase] ?? 0) + 1;
-                        $rawSiteKey = trim((string)($fixSiteKeys[$record['line']] ?? ''));
-                        if ($rawSiteKey === '') $rawSiteKey = $lookup($row, 'site_project_key') ?: $lookup($row, 'detail:website_url');
+                        $rawSiteKey = $rawSiteHint;
                         if ($rawSiteKey !== '') $siteExplicit[$siteBase] = true;
                         elseif ($siteSeq[$siteBase] > 1 && empty($siteExplicit[$siteBase])) {
                             // 同一付款号有多个网站、表格没有域名 / 网站项目标识：按表格顺序自动标识（第 1 个网站同时补上标识），财务核对付款分配
@@ -82,7 +102,7 @@
                             $record['site_legacy_merged'] = $legacyMerged;
                             $firstIndex = $seen[$siteBase] ?? null;
                             if ($legacyMerged && $firstIndex !== null && isset($preview[$firstIndex])) $preview[$firstIndex]['site_legacy_merged'] = true;
-                            if (!$legacyMerged && $firstIndex !== null && isset($preview[$firstIndex]) && empty($preview[$firstIndex]['site_key']) && !empty($preview[$firstIndex]['site_external_no'])) { $firstKey = $rootIdentity ? $rootIdentity['site_key'] : 'auto-1'; $preview[$firstIndex]['site_key'] = $firstKey; $preview[$firstIndex]['site_key_auto'] = !$rootIdentity; $siteSeenKeys[$siteBase][$firstKey] = true; }
+                            if (!$legacyMerged && $firstIndex !== null && isset($preview[$firstIndex]) && empty($preview[$firstIndex]['site_key']) && !empty($preview[$firstIndex]['site_external_no'])) { $firstKey = $rootIdentity ? $rootIdentity['site_key'] : 'auto-1'; $preview[$firstIndex]['site_key'] = $firstKey; $preview[$firstIndex]['site_key_auto'] = !$rootIdentity; $siteSeenKeys[$siteBase][$firstKey] = true; $siteSeenOrderNos[$siteBase][$firstKey] = $preview[$firstIndex]['order_no']; }
                             $record['warning'] .= ($record['warning'] ? '；' : '') . ($legacyMerged ? '历史同付款号订单已合并，本次保持原订单并合并附加行；拆分网站须补充各网站标识，不能靠行数重复建单' : '同付款号网站按原登记标识匹配；新网站须核对付款分配');
                         }
                         $record['site_key'] = $rawSiteKey !== '' ? psp_key($rawSiteKey) : '';
@@ -109,11 +129,12 @@
                                     $baseOrder = $baseCheck->fetch();
                                     if ($baseOrder) {
                                         $baseSite = psp_order((int)$baseOrder['id']);
-                                        if (!$baseSite && psp_is_website($baseOrder['project_type']) && !isset($siteBoundInUpload[$siteBase])) {
-                                            /* 旧订单还没有网站项目标识：本次上传里这个付款号的第一个网站就是原订单的网站，提交时给原订单绑定标识（不再要求财务先登记） */
+                                        if ((!$baseSite || psp_is_placeholder_key($baseSite['site_key'])) && psp_is_website($baseOrder['project_type']) && !isset($siteBoundInUpload[$siteBase])) {
+                                            /* 旧订单还没有网站项目标识（或之前误存了模板占位域名 example.com 等）：本次上传里这个付款号的第一个网站就是原订单的网站，提交时绑定/更新成真实域名 */
                                             $siteBoundInUpload[$siteBase] = $record['site_key'];
-                                            $record['site_bind_existing'] = true;
-                                            $record['warning'] .= ($record['warning'] ? '；' : '') . '原订单还没有网站标识，已按本行网站“' . $record['site_key'] . '”绑定；若这不是原订单的网站，请财务在原订单页更正';
+                                            if ($baseSite) $record['site_rebind_order_id'] = (int)$baseOrder['id'];
+                                            else $record['site_bind_existing'] = true;
+                                            $record['warning'] .= ($record['warning'] ? '；' : '') . '原订单还没有真实网站标识，已按本行网站“' . $record['site_key'] . '”绑定；若这不是原订单的网站，请财务在原订单页更正';
                                         } else {
                                             if (!$baseSite && psp_is_website($baseOrder['project_type'])) $baseSite = ['root_order_id' => (int)$baseOrder['id']]; // 本次上传前面已有一行绑定了原订单
                                             if (!$baseSite || (int)$baseSite['root_order_id'] !== (int)$baseOrder['id'] || !psp_is_website($baseOrder['project_type'])) throw new RuntimeException
@@ -126,17 +147,25 @@
                                         $record['multi_site_parent_no'] = $siteBase;
                                     }
                                 }
+                                $siteSeenOrderNos[$siteBase][$record['site_key']] = $record['order_no'];
                             }
                         } elseif ($siteSeq[$siteBase] > 1 && empty($record['site_legacy_merged'])) {
                             $record['order_no'] = $siteBase . '~pending-' . $record['line'];
                         }
+                        if (!empty($record['multi_site_parent_no']) && $record['order_no'] !== $siteBase) {
+                            // 多网站子订单共享主单付款号，关联的其余订单号归主订单所有，不能再往子订单上重复挂载
+                            $record['extra_order_nos'] = [];
+                        }
                         if ($siteSeq[$siteBase] > 1) $record['warning'] .= ($record['warning'] ? '；' : '') . '同一付款号有多个网站，须逐个标识项目并由财务核对总付款分配'
     ;
                     }
-                    if ($isSiteAddon && isset($siteLastOrderNos[$record['order_no']])) {
+                    if ($isSiteAddon && ($addonTargetOrderNo !== null || isset($siteLastOrderNos[$record['order_no']]))) {
                         $addonBase = $record['order_no'];
-                        $record['order_no'] = $siteLastOrderNos[$addonBase];
-                        if ($record['order_no'] !== $addonBase) $record['multi_site_parent_no'] = $addonBase;
+                        $record['order_no'] = $addonTargetOrderNo !== null ? $addonTargetOrderNo : $siteLastOrderNos[$addonBase];
+                        if ($record['order_no'] !== $addonBase) {
+                            $record['multi_site_parent_no'] = $addonBase;
+                            $record['extra_order_nos'] = [];
+                        }
                     } elseif (!$isSiteAddon && !empty($record['site_external_no'])) {
                         $siteLastOrderNos[$record['site_external_no']] = $record['order_no'];
                     }

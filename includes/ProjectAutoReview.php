@@ -227,6 +227,8 @@ function pa_check_order($orderId, $apply = false, $persist = false)
 /** 免财务审核业务：把订单上不超过 PA_SPOT_COST_AUTO_LIMIT 的待审成本直接通过（记审计）。返回是否有成本被通过。 */
 function pa_spot_approve_small_costs(array $ctx)
 {
+    // 资源尚未由技术确认前，商品明细生成的预估成本先保持待审，避免技术后续上传真实套餐时被误判为“原套餐成本已确认”
+    if (($ctx['resource']['domain_mode'] ?? '') === 'pending') return false;
     $n = 0;
     foreach ($ctx['costs'] as $cost) {
         if (($cost['review_status'] ?? '') !== 'pending' || abs((float)$cost['amount']) > PA_SPOT_COST_AUTO_LIMIT) continue;

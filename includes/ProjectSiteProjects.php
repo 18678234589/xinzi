@@ -21,6 +21,16 @@ function psp_key($raw)
     return $key;
 }
 
+/** 模板示例域名或非真实域名的占位词（如 example.com、multi-order.com、无、客户自备域名）：不能当作真实网站项目标识锁定原单。 */
+function psp_is_placeholder_key($raw)
+{
+    $key = mb_strtolower(trim(preg_replace('/\s+/u', ' ', (string)$raw)), 'UTF-8');
+    $key = preg_replace('#^https?://#', '', $key);
+    $key = rtrim($key, '/');
+    if ($key === '') return true;
+    return in_array($key, ['example.com', 'www.example.com', 'customer-own.com', 'multi-order.com', 'with-ssl.com', '无', '暂无', '待定', '客户自备域名', '客户自备', '客户提供', '无域名'], true);
+}
+
 function psp_child_no($external, $key)
 {
     $no = (string)$external . '~site-' . substr(hash('sha256', $key), 0, 12);

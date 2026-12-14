@@ -6,7 +6,15 @@
                 if ($draftRevision !== null && $draftRevision !== pse_revision($draftFileId, true)) throw new RuntimeException('表格在核对后又有修改，请重新核对再提交');
                 $insertOrder = $pdo->prepare('INSERT INTO project_orders (order_no,customer_name,project_type,order_kind,shop,contract_amount,receipt_amount,order_date,delivery_status,note,created_by_admin) VALUES (?,?,?,?,?,?,0,?,?,?,?)'
     );
-                foreach ($ready as [$row, $domainTemplate, $serverTemplate, $programTemplate, $forcedMode]) {
+                $importedLines = [];
+                $importedEntries = [];
+                $rowCommitErrors = [];
+                $previewIndexByLine = [];
+                foreach ($preview as $pIdx => $pRow) $previewIndexByLine[(int)$pRow['line']] = $pIdx;
+                foreach ($ready as $readyEntry) {
+                    [$row, $domainTemplate, $serverTemplate, $programTemplate, $forcedMode] = $readyEntry;
+                    $pdo->exec('SAVEPOINT import_row');
+                    try {
                     if ($programTemplate && !empty($row['items'])) foreach ($row['items'] as &$item) if ($item['category'] === 'program') { $item['template_id'] = (int)$programTemplate
     ['id']; break; }
                     unset($item);
@@ -25,7 +33,10 @@
                                 if ($sales->fetchColumn()) throw new RuntimeException('第 ' . $row['line'] . ' 行本人已是原单接单客服，不能再把同一单作为编辑对接重复领补助');
                                 poj_join_group($orderId, (int)$editorId, 'technical', '对接编辑', $actor, ['line'=>$row['line'],'reason'=>'编辑对接只加入原单，不修改销售资料','source_file_id'=>$draftFileId]);
                             }
+                            $pdo->exec('RELEASE SAVEPOINT import_row');
                             $imported++;
+                            $importedLines[] = (int)$row['line'];
+                            $importedEntries[] = $readyEntry;
                             continue; // 接单客服、收入、成本、昵称、日期、交付状态全部沿用原单。
                         }
                         if ((ps_business_normalize($existing['project_type']) !== ($row['project_type'] ?? $selectedBusiness) && (int)($row['join_parent']['id'] ?? 0) !== (int)$existing['id']) || in_array($existing['settlement_status'], ['approved'
@@ -42,9 +53,13 @@
                         if (array_intersect($commitConflicts, $selectedBusiness === '商标' && $actor['role'] === 'technical' ? ['售价'] : ['店铺'
     , '售价', '付款昵称', '支付流水号'])) throw new RuntimeException('第 ' . $row['line'] . ' 行买家资料与原单不一致，请重新核对');
                         $orderId = (int)$existing['id'];
-                        if (!empty($row['site_rebind_order_id']) && !empty($row['site_key'])) { // 把之前的自动标识（auto-N）更新成表格里的域名
+                        if (!empty($row['site_rebind_order_id']) && !empty($row['site_key'])) { // 把之前的自动标识（auto-N）或模板占位域名（example.com 等）更新成表格里的真实域名
                             $rebindDup = $pdo->prepare('SELECT 1 FROM project_site_projects WHERE external_order_no=? AND site_key=?'); $rebindDup->execute([(string)$row['site_external_no'], (string)$row['site_key']]);
-                            if (!$rebindDup->fetchColumn()) { $pdo->prepare("UPDATE project_site_projects SET site_key=? WHERE order_id=? AND site_key LIKE 'auto-%'")->execute([(string)$row['site_key'], (int)$row['site_rebind_order_id']]); ps_audit('order', (int)$row['site_rebind_order_id'], 'site_identity_rebind', $actor, ['site_key' => (string)$row['site_key']]); }
+                            $curSiteKeyQ = $pdo->prepare('SELECT site_key FROM project_site_projects WHERE order_id=?'); $curSiteKeyQ->execute([(int)$row['site_rebind_order_id']]); $curSiteKey = (string)$curSiteKeyQ->fetchColumn();
+                            if (!$rebindDup->fetchColumn() && $curSiteKey !== '' && (strpos($curSiteKey, 'auto-') === 0 || psp_is_placeholder_key($curSiteKey))) {
+                                $pdo->prepare('UPDATE project_site_projects SET site_key=? WHERE order_id=?')->execute([(string)$row['site_key'], (int)$row['site_rebind_order_id']]);
+                                ps_audit('order', (int)$row['site_rebind_order_id'], 'site_identity_rebind', $actor, ['from' => $curSiteKey, 'site_key' => (string)$row['site_key']]);
+                            }
                         }
                         if (!empty($row['site_bind_existing']) && !empty($row['site_key']) && !psp_order($orderId)) psp_register($orderId, $orderId, (string)$row['site_external_no'], (string)$row['site_key'], $actor);
                         if ($priceVerdict && in_array($priceVerdict['verdict'], ['adopt_sheet', 'owner_correct'], true) && poj_apply_price($orderId, $row['contract_amount'], $priceVerdict['flow'], $actor, ['line' => $row['line']] + ($priceVerdict['verdict'] === 'owner_correct' ? ['basis' => '上传人本人更正自己写错的售价（草稿、无收款、无流水）'] : []))) $existing['contract_amount'] = $row['contract_amount'];
@@ -175,8 +190,13 @@
                         ps_audit('order', $orderId, 'import_supplement', $actor, ['line' => $row['line'], 'order_no' => $row['order_no']]);
                         osr_save($orderId, $draftFileId, $row['source_rows'] ?? []);
                         if ($departmentMode) ps_department_import_record($orderId, $actor);
-                        foreach (($row['extra_order_nos'] ?? []) as $extraNo) pop_add($orderId, $extraNo, null, $actor, '上传表格订单编号格');
+                        if (empty($row['multi_site_parent_no']) && empty($row['split_parent_id'])) {
+                            foreach (($row['extra_order_nos'] ?? []) as $extraNo) pop_add($orderId, $extraNo, null, $actor, '上传表格订单编号格');
+                        }
+                        $pdo->exec('RELEASE SAVEPOINT import_row');
                         $imported++;
+                        $importedLines[] = (int)$row['line'];
+                        $importedEntries[] = $readyEntry;
                         continue;
                     }
                     if (!empty($row['existing_order_id'])) throw new RuntimeException('第 ' . $row['line'] . ' 行原订单已变化，请重新预览');
@@ -247,14 +267,34 @@
                             ->execute([$orderId, $costItemName, $costAmount, $costAmount, 'Excel 第' . $row['line'] . '行导入', $costStatus, $actor['employee_id'] ?? null]);
                     }
                     if ($writeBusiness === '森动备案' && ($row['direct_cost'] ?? '') === '') pfc_apply($orderId, $row['order_kind'] ?? '', $actor, 'Excel 第' . $row['line'] . '行');
-                    foreach (($row['extra_order_nos'] ?? []) as $extraNo) pop_add($orderId, $extraNo, null, $actor, '上传表格订单编号格');
+                    if (empty($row['multi_site_parent_no']) && empty($row['split_parent_id'])) {
+                        foreach (($row['extra_order_nos'] ?? []) as $extraNo) pop_add($orderId, $extraNo, null, $actor, '上传表格订单编号格');
+                    }
                     ps_audit('order', $orderId, 'import', $actor, ['line' => $row['line'], 'order_no' => $row['order_no'], 'domain_template_id' => $domainTemplate['id'] ?? null]);
                     osr_save($orderId, $draftFileId, $row['source_rows'] ?? []);
+                    $pdo->exec('RELEASE SAVEPOINT import_row');
                     $imported++;
+                    $importedLines[] = (int)$row['line'];
+                    $importedEntries[] = $readyEntry;
+                    } catch (RuntimeException $rowEx) {
+                        $pdo->exec('ROLLBACK TO SAVEPOINT import_row');
+                        $pdo->exec('RELEASE SAVEPOINT import_row');
+                        $rowMsg = $rowEx->getMessage();
+                        $rowCommitErrors[] = '第 ' . ((int)$row['line'] % 10000) . ' 行（' . $row['order_no'] . '）：' . $rowMsg;
+                        if (isset($previewIndexByLine[(int)$row['line']])) {
+                            $pi = $previewIndexByLine[(int)$row['line']];
+                            $preview[$pi]['base_valid'] = false;
+                            $preview[$pi]['status'] = '需处理';
+                            $preview[$pi]['error'] = $rowMsg;
+                        }
+                    }
+                }
+                if ($imported === 0 && $rowCommitErrors) {
+                    throw new RuntimeException(implode('；', array_slice($rowCommitErrors, 0, 5)));
                 }
                 if ($actor['role'] !== 'finance') {
                     $kindCounts = [];
-                    foreach ($ready as [$row]) if (!empty($row['layout_signature']) && !empty($row['order_kind'])) $kindCounts[$row['layout_signature']][$row['order_kind']] = ($kindCounts
+                    foreach ($importedEntries as [$row]) if (!empty($row['layout_signature']) && !empty($row['order_kind'])) $kindCounts[$row['layout_signature']][$row['order_kind']] = ($kindCounts
     [$row['layout_signature']][$row['order_kind']] ?? 0) + 1;
                     foreach ($kindCounts as $signature => $counts) {
                         arsort($counts);
@@ -262,7 +302,6 @@
                     }
                 }
                 $resultFileId = (int)$_SESSION['project_import_file'];
-                $importedLines = array_map(function ($item) { return (int)$item[0]['line']; }, $ready);
                 $importReport = ps_import_result_save($resultFileId, $preview, $importedLines, $actor, $operator, $imported);
                 if ($nested) $pdo->exec('RELEASE SAVEPOINT project_order_import');
                 else $pdo->commit();
@@ -270,7 +309,7 @@
                 require_once (dirname((dirname(__DIR__, 1)), 1)) . '/../includes/ProjectAutoReview.php';
                 try {
                     $reviewIds = [];
-                    foreach ($ready as $reviewEntry) {
+                    foreach ($importedEntries as $reviewEntry) {
                         if (!empty($reviewEntry[0]['writing']) && $reviewEntry[0]['writing']['source'] === 'editor' && !empty($reviewEntry[0]['join_parent'])) continue;
                         $reviewLookup = $pdo->prepare('SELECT id FROM project_orders WHERE order_no=?');
                         $reviewLookup->execute([$reviewEntry[0]['order_no']]);
@@ -279,21 +318,27 @@
                     // 导入后自动把同订单号的店铺流水（付款昵称 / 交易状态 / 店铺）补进来：流水先上传、订单后导入，也不用再手动补
                     require_once (dirname((dirname(__DIR__, 1)), 1)) . '/../includes/ProjectOrderSource.php';
                     foreach ($reviewIds as $syncId) {
+                        $syncNested = false;
                         try {
                             $syncRow = $pdo->prepare('SELECT order_no,shop FROM project_orders WHERE id=?'); $syncRow->execute([$syncId]); $syncOrder = $syncRow->fetch();
-                            if ($syncOrder && substr((string)$syncOrder['order_no'], 0, 3) !== 'WX-') { $pdo->beginTransaction(); ps_sync_existing_shop_order($syncId, $syncOrder['order_no'], (string)$syncOrder['shop']); $pdo->commit(); }
-                        } catch (Throwable $syncError) { if ($pdo->inTransaction()) $pdo->rollBack(); error_log('shop_statement_sync_after_import: ' . $syncError->getMessage()); }
+                            if ($syncOrder && substr((string)$syncOrder['order_no'], 0, 3) !== 'WX-') {
+                                $syncNested = $pdo->inTransaction();
+                                if ($syncNested) $pdo->exec('SAVEPOINT shop_sync_after_import'); else $pdo->beginTransaction();
+                                ps_sync_existing_shop_order($syncId, $syncOrder['order_no'], (string)$syncOrder['shop']);
+                                if ($syncNested) $pdo->exec('RELEASE SAVEPOINT shop_sync_after_import'); else $pdo->commit();
+                            }
+                        } catch (Throwable $syncError) { if ($pdo->inTransaction()) { if ($syncNested) $pdo->exec('ROLLBACK TO SAVEPOINT shop_sync_after_import'); else $pdo->rollBack(); } error_log('shop_statement_sync_after_import: ' . $syncError->getMessage()); }
                     }
                     pa_after_save($reviewIds);
                 } catch (Throwable $reviewError) { error_log('auto_review_import_followup: ' . $reviewError->getMessage()); }
                 // Ancillary renewal data cannot roll back or block valid financial orders.
                 require_once (dirname((dirname(__DIR__, 1)), 1)) . '/../includes/ProjectRenewalImport.php';
                 // 续费资料只在确有可补的行时才预置（pr_seed 要扫全部订单，备案等表没有续费列，不必每次导入都跑）
-                if (pr_ready() && array_filter($ready, function ($renewalEntry) { $f = $renewalEntry[0]['renewal_fields'] ?? []; return !empty($f) && (($f['phone'] ?? '') !== '' ||
+                if (pr_ready() && array_filter($importedEntries, function ($renewalEntry) { $f = $renewalEntry[0]['renewal_fields'] ?? []; return !empty($f) && (($f['phone'] ?? '') !== '' ||
     !empty($f['resources'])); })) {
                     try {
                         pr_seed();
-                        foreach ($ready as $renewalEntry) {
+                        foreach ($importedEntries as $renewalEntry) {
                             $renewalRow=$renewalEntry[0];
                             if (empty($renewalRow['renewal_fields'])) continue;
                             $renewalLookup=$pdo->prepare('SELECT id FROM project_orders WHERE order_no=?');
@@ -310,15 +355,15 @@
                     $preferenceEmployeeId = (int)$ownerQuery->fetchColumn();
                 }
                 if ($preferenceEmployeeId) {
-                    $businessSignatures = array_unique(array_filter(array_map(function ($item) { return $item[0]['business_signature'] ?? ''; }, $ready)));
+                    $businessSignatures = array_unique(array_filter(array_map(function ($item) { return $item[0]['business_signature'] ?? ''; }, $importedEntries)));
                     foreach ($businessSignatures as $signature) ps_import_business_preference_save($preferenceEmployeeId, $signature, $selectedBusiness);
                 }
-                $importedLines = array_map(function ($item) { return (int)$item[0]['line']; }, $ready);
                 $remaining = array_values(array_filter($preview, function ($row) use ($importedLines) { return !in_array((int)$row['line'], $importedLines, true) && !in_array($row[
     'status'] ?? '', ['已导入过', '他人订单'], true); }));
                 // 缺订单号 / 日期的真实订单：记为待补全，站内信 + 弹窗请上传人直接补填（弹窗补填后仍未通过的也继续保留）
                 if (!empty($_SESSION['project_import_file'])) ps_import_followup_save((int)$_SESSION['project_import_file'], $actor, $selectedBusiness, $scope, array_keys(array_filter
     ($_SESSION['project_import_sheets'] ?? [], function ($i) { return !empty($i['used']); })), ps_import_followup_rows($remaining, $action === 'followup'));
+                if (!empty($_SESSION['project_import_file'])) ps_import_issues_save((int)$_SESSION['project_import_file'], $remaining, 'commit');
                 if (!empty($_SESSION['project_import_file'])) {
                     ps_import_file_mark((int)$_SESSION['project_import_file'], 'imported', ['imported_count' => count($importReport['written_order_ids']), 'skipped_count' => $importReport
     ['existing'] + $importReport['ignored'] + $importReport['pending'] + $importReport['conflict']]);
