@@ -6,13 +6,20 @@ $rate = (float)($p['rate'] ?? 0);
 if (!empty($p['reconcile_base'])) {
     $baseRate = (float)($p['base_rate'] ?? 0.13);
     $feeRate = (float)($p['fee_rate'] ?? 0.03);
-    // 获取当月此人的售后调整金额（如退款补扣、成本冲回等），统算时必须把已记调整一并纳入对齐
+    // 仅纳入“属于本月快照订单自身”的同月成本修正等调整；跨月退款补扣属于历史月份订单，绝不能被本月统算差额抵消。
+    // 预期结算（$forecast=true）里本月订单已按最新成本重算，不再重复扣除调整。
     $adjByEmp = [];
-    try {
-        $adjQ = db()->prepare('SELECT employee_id, COALESCE(SUM(amount), 0) FROM project_commission_adjustments WHERE payroll_month=? GROUP BY employee_id');
-        $adjQ->execute([$month]);
-        $adjByEmp = $adjQ->fetchAll(PDO::FETCH_KEY_PAIR);
-    } catch (PDOException $e) {}
+    if (!$forecast) {
+        $snapOrderIds = array_values(array_unique(array_filter(array_map(function ($s) { return (int)($s['order_id'] ?? 0); }, $snapshots))));
+        if ($snapOrderIds) {
+            try {
+                $in = implode(',', $snapOrderIds);
+                $adjQ = db()->prepare("SELECT employee_id, COALESCE(SUM(amount), 0) FROM project_commission_adjustments WHERE payroll_month=? AND order_id IN ($in) GROUP BY employee_id");
+                $adjQ->execute([$month]);
+                $adjByEmp = $adjQ->fetchAll(PDO::FETCH_KEY_PAIR);
+            } catch (PDOException $e) {}
+        }
+    }
     foreach ($people as $eid => $m) {
         $costs = (float)($m['costs'] ?? 0.0);
         $fee = round($m['sales'] * $feeRate, 2);

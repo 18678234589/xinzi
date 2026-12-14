@@ -44,8 +44,8 @@ function ps_forecast_unshipped(array $order, array $source = [])
     if (ps_deferred_delivery_order($order) && !ps_miniapp_custom_order($order)) {
         if (ps_website_unfinished($order)) return true;
         $status = trim((string)($source['trade_status'] ?? $order['trade_status'] ?? ''));
-        $custom = in_array(ps_business_normalize((string)($order['project_type'] ?? '')), ['AI网站定制', '网站定制'], true);
-        if ($custom && (float)($order['receipt_amount'] ?? 0) - (float)($order['refund_amount'] ?? 0) <= 0 && !preg_match('/关闭|取消/u', $status)
+        $isWeb = ps_is_website_order((string)($order['project_type'] ?? ''));
+        if ($isWeb && (float)($order['receipt_amount'] ?? 0) - (float)($order['refund_amount'] ?? 0) <= 0 && !preg_match('/关闭|取消/u', $status)
             && ($status === '' || preg_match('/已发货|等待买家确认|等待确认收货|交易成功|已收货|确认收货|交易完成|已签收|已完成|已付款|买家已付款/u', $status))) {
             $order['receipt_amount'] = (float)($order['contract_amount'] ?? 0);
         }

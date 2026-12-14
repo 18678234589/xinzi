@@ -91,6 +91,79 @@ function pa_payroll_month_for($orderDate, $today = null)
     return ps_next_open_month($month);
 }
 
+/**
+ * 合并核对主订单号与关联付款订单号（project_order_payments）的店铺实付证据。
+ * 一单多拍时，每个订单号独立取实付并求和；若某张关联单尚未对上流水且当前合计仍低于售价，阻断按部分实付误结算。
+ */
+function pa_order_payment_evidence(array $order, array $source, $lock = false)
+{
+    $shop = trim((string)($order['shop'] ?? ''));
+    $asof = date('Y-m-d H:i:s');
+    $biz = ps_business_normalize($order['project_type'] ?? '');
+    $primary = pa_payment_evidence(pa_sources($order, $source, $lock), $shop, $asof, $biz);
+    $orderId = (int)($order['id'] ?? 0);
+    if ($orderId <= 0) return $primary;
+    $extras = [];
+    try {
+        require_once __DIR__ . '/ProjectOrderPayments.php';
+        $extras = pop_list($orderId);
+    } catch (Throwable $e) {
+        return $primary;
+    }
+    if (!$extras) return $primary;
+
+    $totalPaid = $primary['paid_cents'] !== null ? (int)$primary['paid_cents'] : 0;
+    $hasAnyPaid = $primary['paid_cents'] !== null;
+    $refund = (int)$primary['refund_cents'];
+    $matchedSources = (int)$primary['matched_sources'];
+    $warnings = $primary['warnings'];
+    $refs = [];
+    $seenKeys = [];
+    foreach ($primary['references'] as $ref) {
+        $seenKeys[$ref['source_key']] = true;
+        $refs[] = $ref;
+    }
+    $missingNos = [];
+    $primaryNo = trim((string)pos_evidence_order_no($order));
+    if ($primary['paid_cents'] === null && $primaryNo !== '' && substr($primaryNo, 0, 3) !== 'WX-') {
+        $missingNos[] = $primaryNo;
+    }
+    foreach ($extras as $ex) {
+        $payNo = trim((string)($ex['payment_no'] ?? ''));
+        if ($payNo === '' || $payNo === $primaryNo) continue;
+        $exOrder = ['id' => 0, 'order_no' => $payNo, 'shop' => $order['shop'] ?? '', 'order_date' => $order['order_date'] ?? '', 'project_type' => $order['project_type'] ?? ''];
+        $ev = pa_payment_evidence(pa_sources($exOrder, [], $lock), $shop, $asof, $biz);
+        $matchedSources += (int)$ev['matched_sources'];
+        $refund += (int)$ev['refund_cents'];
+        foreach ($ev['warnings'] as $wk => $wv) {
+            if (!isset($warnings[$wk])) $warnings[$wk] = $wv;
+        }
+        foreach ($ev['references'] as $ref) {
+            if (!isset($seenKeys[$ref['source_key']])) {
+                $seenKeys[$ref['source_key']] = true;
+                $refs[] = $ref;
+            }
+        }
+        if ($ev['paid_cents'] !== null) {
+            $totalPaid += (int)$ev['paid_cents'];
+            $hasAnyPaid = true;
+        } elseif (substr($payNo, 0, 3) !== 'WX-') {
+            $missingNos[] = $payNo;
+        }
+    }
+    $contractCents = (int)round((float)($order['contract_amount'] ?? 0) * 100);
+    if ($missingNos && (!$hasAnyPaid || ($contractCents > 0 && $totalPaid < $contractCents))) {
+        $warnings['linked_payment_missing'] = '关联付款订单号 ' . implode('、', $missingNos) . ' 尚未对上店铺实付流水，暂不按部分实付自动结算';
+    }
+    return [
+        'paid_cents' => $hasAnyPaid ? $totalPaid : null,
+        'refund_cents' => $refund,
+        'references' => $refs,
+        'warnings' => $warnings,
+        'matched_sources' => $matchedSources,
+    ];
+}
+
 function pa_context($orderId, $lock = false)
 {
     $p = db();
@@ -106,7 +179,7 @@ function pa_context($orderId, $lock = false)
         if ($lock) { $q = $p->prepare("SELECT id FROM $table WHERE order_id=? FOR UPDATE"); $q->execute([$orderId]); $q->fetchAll(); }
     }
     $cash = ps_cash_movements($orderId); $costs = ps_costs($orderId); $people = ps_participants($orderId);
-    $payment = pa_payment_evidence(pa_sources($order, $source, $lock), trim((string)$order['shop']), date('Y-m-d H:i:s'), ps_business_normalize($order['project_type'] ?? ''));
+    $payment = pa_order_payment_evidence($order, $source, $lock);
     $site = psp_order($orderId);
     if ($site && count(psp_members((int)$site['root_order_id'])) > 1) $payment['warnings']['site_allocation'] = '同一付款对应多个网站项目，须由财务逐单分摊并确认，不自动把整笔实付记到任一项目';
     foreach ($payment['references'] as $reference) {
