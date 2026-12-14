@@ -39,13 +39,30 @@ function br_term_total_cents($priceInfo, $term)
     $renew = (int)($priceInfo['renew_price_cents'] ?? $first);
     return $first + $renew * ($term - 1);
 }
+/** 域名不可注册时，顺带查同名的 .com / .cn / .net（只在失败路径调用，最多 3 次只读查询）。 */
+function br_alternatives_text($domain)
+{
+    static $busy=false; if($busy)return '';
+    $parts=explode('.',$domain,2);
+    if(count($parts)!==2 || !in_array($parts[1],['com','cn','net'],true))return '';
+    $out=[];$busy=true;
+    try{
+    foreach(['com','cn','net'] as $tld) {
+        if($tld===$parts[1])continue;
+        $alt=$parts[0].'.'.$tld;
+        try{$p=br_price($alt);$out[]='.'.$tld.' 可注册，约 ¥'.number_format($p['price_cents']/100,2);}
+        catch(Throwable $e){$out[]='.'.$tld.' '.(strpos($e->getMessage(),'已被注册')!==false?'也不可注册':'暂时没查到');}
+    }
+    }finally{$busy=false;}
+    return $out?'同名其它后缀：'.implode('；',$out).'。':'';
+}
 function br_price($domain)
 {
     $d=bd_call('domainService','checkPremium',['domainname'=>$domain]);
     foreach(bd_rows($d['domains']['domain'] ?? []) as $row) {
         if(strtolower((string)($row['name'] ?? ''))!==$domain)continue;
         if(isset($row['result']) && (string)($row['result']['code'] ?? '')!=='200')throw new RuntimeException('注册商暂时无法核验此域名');
-        if((string)($row['avail'] ?? '')!=='1')throw new RuntimeException('该域名暂不可注册，请更换名称');
+        if((string)($row['avail'] ?? '')!=='1')throw new RuntimeException('该域名已被注册或暂不可注册，请更换名称。'.br_alternatives_text($domain));
         if(!isset($row['price']) || !is_numeric($row['price']) || (float)$row['price']<=0 || (float)$row['price']>10000000)throw new RuntimeException('未取得有效注册价格，请联系管理员');
         if(!in_array(strtolower((string)($row['premium'] ?? '')),['true','false'],true))throw new RuntimeException('高价域名状态暂未明确，请稍后再试');
         $isPremium = strtolower((string)$row['premium']) === 'true';

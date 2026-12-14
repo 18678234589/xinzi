@@ -11,7 +11,7 @@ function bd_call($service,$method,$args){
     global $mockPrice,$mockPremium,$mockAuth,$mockResult;
     if($method==='queryTemplateAuthStatus')return ['auditstatus'=>$mockAuth];
     if($method==='addTemplate')return ['contid'=>'bizcreated001'];
-    if($method==='checkPremium')return ['domains'=>['domain'=>['name'=>$args['domainname'],'avail'=>'1','premium'=>$mockPremium,'price'=>$mockPrice]]];
+    if($method==='checkPremium')return ['domains'=>['domain'=>['name'=>$args['domainname'],'avail'=>in_array($args['domainname'],$GLOBALS['mockTaken'] ?? [],true)?'0':'1','premium'=>$mockPremium,'price'=>$mockPrice]]];
     if($method==='queryDomainOrder')return $mockResult;
     if($method==='getTemplateList')return ['pageno'=>500,'totalresult'=>2,'domaintemplatelist'=>['domaintemplate'=>[['contid'=>'f1','templatename'=>'公司甲','org_m'=>'甲主体'],['contid'=>'f2','templatename'=>'公司乙','org_m'=>'乙主体']]]];
     throw new RuntimeException('Unexpected mock read');
@@ -114,6 +114,11 @@ $mockPrice='58.00';$callsBefore=$calls;$pp=br_dispatch('registration_price',['do
 bt($pp['price_cents']===5800+8600*2&&$pp['term']===3&&!isset($pp['token']),'price-only works without a template: 58 + 86 * 2');
 bt((int)$p->query("SELECT COUNT(*) FROM bizcn_registration_requests WHERE domainname='nopl.example.com'")->fetchColumn()===0,'price-only saves no quote');
 
+// 域名已被注册：提示明确，并列出同名其它后缀
+$GLOBALS['mockTaken']=['taken.com','taken.net'];$mockPrice='35.00';
+try{br_dispatch('registration_price',['domain'=>'taken.com','term'=>'1'],$a);$msg='';}catch(Throwable $e){$msg=$e->getMessage();}
+bt(strpos($msg,'已被注册')!==false&&strpos($msg,'.cn 可注册')!==false&&strpos($msg,'.net 也不可注册')!==false,'taken domain explains itself and lists other suffixes: '.$msg);
+$GLOBALS['mockTaken']=[];$mockPrice='58.00';
 // 商务中国 .com 注册优惠价 ¥53（全商中伙伴每天限量，用完恢复 ¥58）：报价跟随接口价，续费固定 ¥86
 $mockPrice='53.00';$q53=br_dispatch('registration_quote',['domain'=>'promo53.example.com','template_id'=>'f2','term'=>'1'],$a);
 bt($q53['quote']['price_cents']===5300&&$q53['quote']['renew_price_cents']===8600,'.com quote follows the provider promo price 53');
